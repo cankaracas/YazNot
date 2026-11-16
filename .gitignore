@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# Local configuration and secrets
+ui/config.js
+.env
+.env.*
+!.env.example
+
+# Runtime assets fetched by `npm run setup`
+ui/stt/ort.wasm.min.js
+ui/stt/ort-wasm-simd-threaded.mjs
+ui/stt/ort-wasm-simd-threaded.wasm
+
+# Local model and audio fixtures
+.models/
+.audio/
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+
+# Local Vercel link
+.vercel/
