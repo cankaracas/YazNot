@@ -1,0 +1,581 @@
+//! Central application state & local-first data/helper operations.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use serde_json::Value;
+use wasm_bindgen_futures::spawn_local;
+use web_sys::Range;
+
+use yaznot_cloud::js_err::{CloudError, iso_now, now_ms, parse_iso_ms};
+use yaznot_cloud::native_bridge;
+use yaznot_cloud::sync::SyncEngine;
+use yaznot_cloud::vault::{self, WebLocalStorage};
+use yaznot_core::i18n::{self, Lang};
+use yaznot_core::models::{
+    self, Group, Item, Section, SectionStructure, Settings, ShareRow, TrashEntry,
+    TrashType, ViewType,
+};
+
+pub const LANG_KEY: &str = "yaznot_lang";
+pub const GUIDE_SEEN_PREFIX: &str = "yaznot_guide_seen_1_0";
+pub const AUTO_BACKUP_PREFIX: &str = "yaznot_last_auto_backup";
+pub const TRASH_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+pub const AUTO_BACKUP_INTERVAL_MS: u64 = 24 * 60 * 60 * 1000;
+
+pub type SharedState = Rc<RefCell<AppState>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveView {
+    Empty,
+    Section,
+    Group,
+    Editor,
+}
+
+#[derive(Debug, Clone)]
+pub enum ModalPromptKind {
+    RenameSection(String),
+    RenameGroup { section_id: String, group_id: String },
+    RenameItem {
+        section_id: String,
+        group_id: Option<String>,
+        item_id: String,
+    },
+    RenameEditorTitle,
+    NewGroup(String),
+    NewItem { section_id: String, group_id: Option<String> },
+    InsertLink,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingImport {
+    pub html: String,
+    pub section_id: String,
+    pub group_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingRestore {
+    pub sections: Vec<Section>,
+    pub settings: Option<Settings>,
+}
+
+#[derive(Debug, Clone)]
+pub enum ShareTarget {
+    Section(String),
+    Group { section_id: String, group_id: String },
+    Item { section_id: String, group_id: Option<String>, item_id: String },
+}
+
+#[derive(Default)]
+pub struct TrashPersistQueue {
+    pub in_flight: bool,
+    pub pending: Option<(Option<yaznot_cloud::config::AppConfig>, Option<String>, String)>,
+}
+
+pub struct AppState {
+    pub config: Option<yaznot_cloud::config::AppConfig>,
+    pub sync: SyncEngine,
+    pub sync_in_flight: bool,
+    pub sync_pending_rerun: bool,
+    pub sections_persist_in_flight: bool,
+    pub sections_persist_dirty: bool,
+    pub trash_persist_queue: Rc<RefCell<TrashPersistQueue>>,
+    pub is_desktop: bool,
+    pub lang: Lang,
+    pub active_uid: Option<String>,
+    pub sections: Vec<Section>,
+    pub settings: Settings,
+    pub trash: Vec<TrashEntry>,
+    pub active_view: ActiveView,
+    pub active_section_id: Option<String>,
+    pub active_group_id: Option<String>,
+    pub active_item_id: Option<String>,
+    pub editing_section_id: Option<String>,
+    pub selection_mode: bool,
+    pub selected_ids: HashSet<String>,
+    pub last_selected_index: Option<usize>,
+    pub editor_dirty: bool,
+    pub editor_save_timer: Option<i32>,
+    pub word_count_timer: Option<i32>,
+    pub toolbar_state_timer: Option<i32>,
+    pub saved_range: Option<Range>,
+    pub prompt_kind: Option<ModalPromptKind>,
+    pub pending_import: Option<PendingImport>,
+    pub pending_restore: Option<PendingRestore>,
+    pub restore_busy: bool,
+    pub share_target: Option<ShareTarget>,
+    pub shares_tab_incoming: bool,
+    pub incoming_shares: Vec<ShareRow>,
+    pub sent_shares: Vec<ShareRow>,
+    pub pending_shares_count: usize,
+    pub reader_open: bool,
+    pub reader_bar_hidden: bool,
+    pub palette_open: bool,
+    pub palette_active_idx: usize,
+    pub stt_busy: bool,
+    pub stt_recording: bool,
+    pub last_sections_sig: String,
+    pub auth_add_mode: bool,
+    pub auth_email: String,
+    pub auth_cooldown: u32,
+    pub auth_cooldown_timer: Option<i32>,
+    pub pending_link_text: String,
+}
+
+#[derive(serde::Serialize)]
+struct SectionsEnvelopeRef<'a> {
+    sections: &'a [Section],
+}
+
+#[derive(serde::Serialize)]
+struct TrashEnvelopeRef<'a> {
+    items: &'a [TrashEntry],
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        let store = WebLocalStorage;
+        let lang = detect_lang(&store);
+        let active_uid = vault::resolve_initial_active_uid(&store, "", now_ms());
+        Self {
+            config: None,
+            sync: SyncEngine::new(),
+            sync_in_flight: false,
+            sync_pending_rerun: false,
+            sections_persist_in_flight: false,
+            sections_persist_dirty: false,
+            trash_persist_queue: Rc::new(RefCell::new(TrashPersistQueue::default())),
+            is_desktop: native_bridge::is_available(),
+            lang,
+            active_uid,
+            sections: Vec::new(),
+            settings: Settings::default(),
+            trash: Vec::new(),
+            active_view: ActiveView::Empty,
+            active_section_id: None,
+            active_group_id: None,
+            active_item_id: None,
+            editing_section_id: None,
+            selection_mode: false,
+            selected_ids: HashSet::new(),
+            last_selected_index: None,
+            editor_dirty: false,
+            editor_save_timer: None,
+            word_count_timer: None,
+            toolbar_state_timer: None,
+            saved_range: None,
+            prompt_kind: None,
+            pending_import: None,
+            pending_restore: None,
+            restore_busy: false,
+            share_target: None,
+            shares_tab_incoming: true,
+            incoming_shares: Vec::new(),
+            sent_shares: Vec::new(),
+            pending_shares_count: 0,
+            reader_open: false,
+            reader_bar_hidden: false,
+            palette_open: false,
+            palette_active_idx: 0,
+            stt_busy: false,
+            stt_recording: false,
+            last_sections_sig: String::new(),
+            auth_add_mode: false,
+            auth_email: String::new(),
+            auth_cooldown: 0,
+            auth_cooldown_timer: None,
+            pending_link_text: String::new(),
+        }
+    }
+
+    pub fn is_section_hidden(&self, id: &str) -> bool {
+        self.settings.hidden_sections.get(id).copied().unwrap_or(false)
+    }
+
+    pub fn visible_sections(&self) -> Vec<&Section> {
+        let mut list: Vec<&Section> = self
+            .sections
+            .iter()
+            .filter(|s| !self.is_section_hidden(&s.id))
+            .collect();
+        list.sort_by_key(|s| s.sort_order);
+        list
+    }
+
+    pub fn hidden_sections(&self) -> Vec<&Section> {
+        let mut list: Vec<&Section> = self
+            .sections
+            .iter()
+            .filter(|s| self.is_section_hidden(&s.id))
+            .collect();
+        list.sort_by_key(|s| s.sort_order);
+        list
+    }
+
+    pub fn find_section(&self, id: &str) -> Option<&Section> {
+        self.sections.iter().find(|s| s.id == id)
+    }
+
+    pub fn find_section_mut(&mut self, id: &str) -> Option<&mut Section> {
+        self.sections.iter_mut().find(|s| s.id == id)
+    }
+
+    pub fn find_group(&self, sec_id: &str, grp_id: &str) -> Option<&Group> {
+        self.find_section(sec_id)?
+            .groups
+            .as_ref()?
+            .iter()
+            .find(|g| g.id == grp_id)
+    }
+
+    pub fn find_group_mut(&mut self, sec_id: &str, grp_id: &str) -> Option<&mut Group> {
+        self.find_section_mut(sec_id)?
+            .groups
+            .as_mut()?
+            .iter_mut()
+            .find(|g| g.id == grp_id)
+    }
+
+    pub fn find_item(&self, sec_id: &str, grp_id: Option<&str>, item_id: &str) -> Option<&Item> {
+        match grp_id {
+            Some(gid) => self
+                .find_group(sec_id, gid)?
+                .items
+                .iter()
+                .find(|i| i.id == item_id),
+            None => self
+                .find_section(sec_id)?
+                .items
+                .as_ref()?
+                .iter()
+                .find(|i| i.id == item_id),
+        }
+    }
+
+    pub fn find_item_mut(
+        &mut self,
+        sec_id: &str,
+        grp_id: Option<&str>,
+        item_id: &str,
+    ) -> Option<&mut Item> {
+        match grp_id {
+            Some(gid) => self
+                .find_group_mut(sec_id, gid)?
+                .items
+                .iter_mut()
+                .find(|i| i.id == item_id),
+            None => self
+                .find_section_mut(sec_id)?
+                .items
+                .as_mut()?
+                .iter_mut()
+                .find(|i| i.id == item_id),
+        }
+    }
+
+    pub fn uid(&self, prefix: &str) -> String {
+        models::generate_uid(prefix, now_ms() as u64)
+    }
+
+    pub fn normalize_all(&mut self) {
+        for (i, s) in self.sections.iter_mut().enumerate() {
+            s.ensure_normalized(i);
+            if s.hidden && !self.settings.hidden_sections.contains_key(&s.id) {
+                self.settings.hidden_sections.insert(s.id.clone(), true);
+            }
+        }
+        self.sections.sort_by_key(|s| s.sort_order);
+        self.last_sections_sig = models::sections_signature(&self.sections);
+    }
+
+    pub fn prune_old_trash(&mut self) -> bool {
+        let cutoff = (now_ms() as u64).saturating_sub(TRASH_RETENTION_MS);
+        let before = self.trash.len();
+        self.trash.retain(|e| e.deleted_at >= cutoff);
+        self.trash.len() != before
+    }
+
+    pub fn persist_settings(&self) {
+        let uid = self.active_uid.clone();
+        let val = serde_json::to_value(&self.settings).unwrap_or(Value::Null);
+        spawn_local(async move {
+            let _ = yaznot_cloud::idb::raw_set(
+                &yaznot_cloud::idb::ns_key(uid.as_deref(), "settings"),
+                &val,
+            )
+            .await;
+        });
+    }
+
+    pub fn persist_trash(&mut self) {
+        let cfg = self.config.clone();
+        let uid = self.active_uid.clone();
+        let json_str = serde_json::to_string(&TrashEnvelopeRef { items: &self.trash })
+            .unwrap_or_else(|_| r#"{"items":[]}"#.to_string());
+        let queue = self.trash_persist_queue.clone();
+        {
+            let mut q = queue.borrow_mut();
+            q.pending = Some((cfg, uid, json_str));
+            if q.in_flight {
+                return;
+            }
+            q.in_flight = true;
+        }
+        spawn_local(async move {
+            struct TrashGuard(Rc<RefCell<TrashPersistQueue>>);
+            impl Drop for TrashGuard {
+                fn drop(&mut self) {
+                    self.0.borrow_mut().in_flight = false;
+                }
+            }
+            let _guard = TrashGuard(queue.clone());
+            let store = WebLocalStorage;
+            loop {
+                let next = queue.borrow_mut().pending.take();
+                let Some((cfg, uid, json_str)) = next else {
+                    break;
+                };
+                let _ = yaznot_cloud::idb::raw_set_json_str(
+                    &yaznot_cloud::idb::ns_key(uid.as_deref(), "trash"),
+                    &json_str,
+                )
+                .await;
+                let mut meta = yaznot_cloud::sync::get_meta(&store, uid.as_deref(), "trash");
+                meta.local_updated_at = now_ms() as u64;
+                yaznot_cloud::sync::set_meta(&store, uid.as_deref(), "trash", &meta);
+
+                if let (Some(cfg), Some(uid)) = (cfg, uid) {
+                    yaznot_cloud::sync::mark_dirty(&store, Some(&uid), "trash");
+                    let now_iso = iso_now();
+                    if yaznot_cloud::rest::kv_upsert_raw(&cfg, &store, &uid, "trash", &json_str, &now_iso)
+                        .await
+                        .is_ok()
+                    {
+                        yaznot_cloud::sync::mark_clean(&store, Some(&uid), "trash");
+                        meta.cloud_updated_at = parse_iso_ms(&now_iso);
+                        yaznot_cloud::sync::set_meta(&store, Some(&uid), "trash", &meta);
+                    }
+                }
+            }
+        });
+    }
+}
+
+pub fn persist_sections_async(state: &SharedState) {
+    {
+        let mut st = state.borrow_mut();
+        st.last_sections_sig = models::sections_signature(&st.sections);
+        st.sections_persist_dirty = true;
+        if st.sections_persist_in_flight {
+            return;
+        }
+        st.sections_persist_in_flight = true;
+    }
+    let st_clone = state.clone();
+    spawn_local(async move {
+        struct SectionsPersistGuard(SharedState);
+        impl Drop for SectionsPersistGuard {
+            fn drop(&mut self) {
+                self.0.borrow_mut().sections_persist_in_flight = false;
+            }
+        }
+        let _guard = SectionsPersistGuard(st_clone.clone());
+        let store = WebLocalStorage;
+        loop {
+            let (cfg, uid, json_str) = {
+                let mut st = st_clone.borrow_mut();
+                if !st.sections_persist_dirty {
+                    break;
+                }
+                st.sections_persist_dirty = false;
+                let serialized = serde_json::to_string(&SectionsEnvelopeRef {
+                    sections: &st.sections,
+                })
+                .unwrap_or_else(|_| r#"{"sections":[]}"#.to_string());
+                (st.config.clone(), st.active_uid.clone(), serialized)
+            };
+
+            let ns = yaznot_cloud::idb::ns_key(uid.as_deref(), "sections");
+            let _ = yaznot_cloud::idb::raw_set_json_str(&ns, &json_str).await;
+            let mut meta = yaznot_cloud::sync::get_meta(&store, uid.as_deref(), "sections");
+            meta.local_updated_at = now_ms() as u64;
+            yaznot_cloud::sync::set_meta(&store, uid.as_deref(), "sections", &meta);
+
+            if let (Some(cfg), Some(uid)) = (cfg, uid) {
+                yaznot_cloud::sync::mark_dirty(&store, Some(&uid), "sections");
+                let now_iso = iso_now();
+                if yaznot_cloud::rest::kv_upsert_raw(&cfg, &store, &uid, "sections", &json_str, &now_iso)
+                    .await
+                    .is_ok()
+                {
+                    yaznot_cloud::sync::mark_clean(&store, Some(&uid), "sections");
+                    meta.cloud_updated_at = parse_iso_ms(&now_iso);
+                    yaznot_cloud::sync::set_meta(&store, Some(&uid), "sections", &meta);
+                }
+            }
+            crate::ui::shell::update_sync_indicator(&st_clone);
+        }
+    });
+}
+
+pub fn persist_sections_local_only(state: &SharedState) {
+    let (uid, json_str) = {
+        let st = state.borrow();
+        let serialized = serde_json::to_string(&SectionsEnvelopeRef {
+            sections: &st.sections,
+        })
+        .unwrap_or_else(|_| r#"{"sections":[]}"#.to_string());
+        (st.active_uid.clone(), serialized)
+    };
+    spawn_local(async move {
+        let store = WebLocalStorage;
+        let _ = yaznot_cloud::idb::raw_set_json_str(
+            &yaznot_cloud::idb::ns_key(uid.as_deref(), "sections"),
+            &json_str,
+        )
+        .await;
+        if uid.is_some() {
+            yaznot_cloud::sync::mark_dirty(&store, uid.as_deref(), "sections");
+        }
+    });
+}
+
+pub fn detect_lang(store: &dyn vault::KeyValueStorage) -> Lang {
+    if let Some(v) = store.get(LANG_KEY) {
+        return Lang::from_code(&v);
+    }
+    let nav_lang = web_sys::window()
+        .and_then(|w| w.navigator().language())
+        .unwrap_or_else(|| "tr".to_string());
+    if nav_lang.to_ascii_lowercase().starts_with("tr") {
+        Lang::Tr
+    } else {
+        Lang::En
+    }
+}
+
+pub fn uid_scoped_key(prefix: &str, uid: Option<&str>) -> String {
+    match uid {
+        Some(u) if !u.is_empty() => format!("{prefix}:{u}"),
+        _ => prefix.to_string(),
+    }
+}
+
+pub fn restore_trash_entry(st: &mut AppState, entry: &TrashEntry) -> bool {
+    let now = now_ms() as u64;
+    match entry.entry_type {
+        TrashType::Section => {
+            let Ok(mut sec) = serde_json::from_value::<Section>(entry.payload.clone()) else {
+                return false;
+            };
+            if st.sections.iter().any(|s| s.id == sec.id) {
+                return false;
+            }
+            let max_order = st.sections.iter().map(|s| s.sort_order).max().unwrap_or(0);
+            sec.sort_order = if st.sections.is_empty() { 0 } else { max_order + 1 };
+            sec.hidden = false;
+            st.settings.hidden_sections.remove(&sec.id);
+            sec.ensure_normalized(sec.sort_order);
+            st.sections.push(sec);
+            true
+        }
+        TrashType::Group => {
+            let Ok(grp) = serde_json::from_value::<Group>(entry.payload.clone()) else {
+                return false;
+            };
+            if let Some(sec_id) = entry.section_id.as_deref() {
+                let gen_name = st.lang.pick("Genel", "General").to_string();
+                if let Some(sec) = st.find_section_mut(sec_id) {
+                    if sec.structure != SectionStructure::Grouped {
+                        let old_items = sec.items.take().unwrap_or_default();
+                        sec.structure = SectionStructure::Grouped;
+                        let mut groups = Vec::new();
+                        if !old_items.is_empty() {
+                            groups.push(Group {
+                                id: models::generate_uid("g", now),
+                                name: gen_name,
+                                icon: "📁".to_string(),
+                                sort_order: 0,
+                                items: old_items,
+                                created_at: now,
+                                updated_at: now,
+                                extra: Default::default(),
+                            });
+                        }
+                        sec.groups = Some(groups);
+                    }
+                    let groups = sec.groups.get_or_insert_with(Vec::new);
+                    let idx = (entry.index.max(0) as usize).min(groups.len());
+                    groups.insert(idx, grp);
+                    return true;
+                }
+            }
+            let rec_id = ensure_recovery_section(st, now);
+            if let Some(rec) = st.find_section_mut(&rec_id) {
+                for mut it in grp.items {
+                    it.id = models::generate_uid("i", now);
+                    rec.items.get_or_insert_with(Vec::new).push(it);
+                }
+            }
+            true
+        }
+        TrashType::Item => {
+            let Ok(item) = serde_json::from_value::<Item>(entry.payload.clone()) else {
+                return false;
+            };
+            if let Some(sec_id) = entry.section_id.as_deref() {
+                if let Some(grp_id) = entry.group_id.as_deref() {
+                    if let Some(grp) = st.find_group_mut(sec_id, grp_id) {
+                        let idx = (entry.index.max(0) as usize).min(grp.items.len());
+                        grp.items.insert(idx, item);
+                        return true;
+                    }
+                } else if let Some(sec) = st.find_section_mut(sec_id)
+                    && sec.structure == SectionStructure::Flat
+                {
+                    let items = sec.items.get_or_insert_with(Vec::new);
+                    let idx = (entry.index.max(0) as usize).min(items.len());
+                    items.insert(idx, item);
+                    return true;
+                }
+            }
+            let rec_id = ensure_recovery_section(st, now);
+            if let Some(rec) = st.find_section_mut(&rec_id) {
+                rec.items.get_or_insert_with(Vec::new).push(item);
+            }
+            true
+        }
+    }
+}
+
+fn ensure_recovery_section(st: &mut AppState, now: u64) -> String {
+    if let Some(existing) = st.sections.iter().find(|s| s.recovery == Some(true)) {
+        return existing.id.clone();
+    }
+    let id = models::generate_uid("s", now);
+    let max_order = st.sections.iter().map(|s| s.sort_order).max().unwrap_or(0);
+    st.sections.push(Section {
+        id: id.clone(),
+        name: st.lang.pick("Geri Yüklenenler", "Recovered").to_string(),
+        structure: SectionStructure::Flat,
+        view_type: ViewType::List,
+        icon: "♻️".to_string(),
+        color: "#e8c34a".to_string(),
+        sort_order: if st.sections.is_empty() { 0 } else { max_order + 1 },
+        hidden: false,
+        recovery: Some(true),
+        items: Some(Vec::new()),
+        groups: None,
+        created_at: now,
+        updated_at: now,
+        extra: Default::default(),
+    });
+    id
+}
+
+pub fn describe_cloud_auth_error(lang: Lang, err: &CloudError) -> (String, Option<u32>) {
+    i18n::describe_auth_error(lang, &err.to_string())
+}

@@ -1,0 +1,812 @@
+//! Rich-text contenteditable editor, toolbar (all 16 commands), Canvas image optimizer, paste/drop, word count, focus mode, and auto-save.
+
+use std::cell::RefCell;
+
+use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen_futures::spawn_local;
+use web_sys::{
+    CanvasRenderingContext2d, ClipboardEvent, DragEvent, Element, File, FileReader,
+    HtmlCanvasElement, HtmlImageElement, Range,
+};
+
+use yaznot_cloud::js_err::now_ms;
+use yaznot_cloud::native_bridge;
+use yaznot_core::html::{count_words_in_html, html_to_markdown, html_to_plain_text, sanitize_html};
+use yaznot_core::i18n;
+use yaznot_core::text::escape_html;
+
+use crate::dom;
+use crate::state::{
+    ActiveView, ModalPromptKind, ShareTarget, SharedState, persist_sections_async,
+};
+use crate::ui::shell::{close_all_dropdown_menus, show_toast};
+
+const MAX_IMAGE_DIM: f64 = 1600.0;
+const IMAGE_QUALITY: f64 = 0.85;
+
+type TimerSlot = RefCell<Option<(SharedState, Closure<dyn FnMut()>)>>;
+
+thread_local! {
+    static EDITOR_SAVE_CB: TimerSlot = const { RefCell::new(None) };
+    static WORD_COUNT_CB: TimerSlot = const { RefCell::new(None) };
+    static TOOLBAR_STATE_CB: TimerSlot = const { RefCell::new(None) };
+}
+
+pub fn open_item_editor(state: &SharedState, sec_id: &str, grp_id: Option<&str>, item_id: &str) {
+    let (title, raw_content, lang, focus_mode) = {
+        let mut st = state.borrow_mut();
+        let Some(it) = st.find_item(sec_id, grp_id, item_id).cloned() else {
+            return;
+        };
+        st.active_section_id = Some(sec_id.to_string());
+        st.editing_section_id = Some(sec_id.to_string());
+        st.active_group_id = grp_id.map(str::to_string);
+        st.active_item_id = Some(item_id.to_string());
+        st.active_view = ActiveView::Editor;
+        st.editor_dirty = false;
+        st.saved_range = None;
+        (it.title, it.content, st.lang, st.settings.focus_mode)
+    };
+    let clean_html = sanitize_html(&raw_content);
+
+    crate::ui::views::render_current_view(state);
+    dom::set_text("editor-title", &title);
+    dom::set_text("editor-save-status", lang.pick("Kaydedildi", "Saved"));
+    if let Some(el) = dom::by_id("editor-save-status") {
+        el.set_class_name("save-status");
+    }
+    if let Some(btn) = dom::by_id("btn-focus-mode") {
+        let _ = if focus_mode {
+            btn.class_list().add_1("active")
+        } else {
+            btn.class_list().remove_1("active")
+        };
+        let _ = btn.set_attribute("aria-pressed", if focus_mode { "true" } else { "false" });
+    }
+    if let Some(ed) = dom::by_id("editor-content") {
+        ed.set_inner_html(&clean_html);
+        if let Ok(he) = ed.dyn_into::<web_sys::HtmlElement>() {
+            let _ = he.focus();
+        }
+    }
+    update_word_count(state);
+    if let Some(mc) = dom::html_by_id("main-content") {
+        mc.set_scroll_top(0);
+    }
+    dom::toggle_body_class("editor-compact", false);
+}
+
+pub fn close_item_editor(state: &SharedState) {
+    flush_editor_save(state);
+    {
+        let mut st = state.borrow_mut();
+        st.active_view = if st.active_group_id.is_some() {
+            ActiveView::Group
+        } else {
+            ActiveView::Section
+        };
+        st.active_item_id = None;
+        st.editing_section_id = None;
+        st.saved_range = None;
+    }
+    dom::set_html("editor-content", "");
+    dom::toggle_body_class("editor-compact", false);
+    crate::ui::views::render_current_view(state);
+    crate::shortcuts::trigger_v8_gc();
+}
+
+pub fn snapshot_editor(state: &SharedState) -> bool {
+    let dirty = state.borrow().editor_dirty;
+    if !dirty {
+        return false;
+    }
+    let raw_html = dom::by_id("editor-content")
+        .map(|e| e.inner_html())
+        .unwrap_or_default();
+    let clean = sanitize_html(&raw_html);
+    let now = now_ms() as u64;
+    let mut st = state.borrow_mut();
+    let sec_id = st.editing_section_id.clone().or_else(|| st.active_section_id.clone());
+    let grp_id = st.active_group_id.clone();
+    let item_id = st.active_item_id.clone();
+    if let (Some(sid), Some(iid)) = (sec_id, item_id)
+        && let Some(it) = st.find_item_mut(&sid, grp_id.as_deref(), &iid)
+    {
+        it.content = clean;
+        it.updated_at = now;
+        st.editor_dirty = false;
+        return true;
+    }
+    st.editor_dirty = false;
+    false
+}
+
+pub fn flush_editor_save(state: &SharedState) {
+    let timer = state.borrow_mut().editor_save_timer.take();
+    if let Some(id) = timer {
+        dom::window().clear_timeout_with_handle(id);
+    }
+    if snapshot_editor(state) {
+        persist_sections_async(state);
+    }
+    let lang = state.borrow().lang;
+    dom::set_text("editor-save-status", lang.pick("Kaydedildi", "Saved"));
+    if let Some(el) = dom::by_id("editor-save-status") {
+        el.set_class_name("save-status");
+    }
+}
+
+fn schedule_editor_save(state: &SharedState) {
+    let (lang, prev_timer) = {
+        let mut st = state.borrow_mut();
+        st.editor_dirty = true;
+        (st.lang, st.editor_save_timer.take())
+    };
+    if let Some(id) = prev_timer {
+        dom::window().clear_timeout_with_handle(id);
+    }
+    dom::set_text("editor-save-status", lang.pick("Kaydediliyor...", "Saving..."));
+    if let Some(el) = dom::by_id("editor-save-status") {
+        el.set_class_name("save-status saving");
+    }
+    let timer_id = EDITOR_SAVE_CB.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if guard.is_none() {
+            let st_c = state.clone();
+            let cb = Closure::<dyn FnMut()>::new(move || {
+                st_c.borrow_mut().editor_save_timer = None;
+                if snapshot_editor(&st_c) {
+                    persist_sections_async(&st_c);
+                }
+                let l = st_c.borrow().lang;
+                dom::set_text("editor-save-status", l.pick("Kaydedildi", "Saved"));
+                if let Some(el) = dom::by_id("editor-save-status") {
+                    el.set_class_name("save-status");
+                }
+            });
+            *guard = Some((state.clone(), cb));
+        }
+        guard.as_ref().and_then(|(_, cb)| {
+            dom::window()
+                .set_timeout_with_callback_and_timeout_and_arguments_0(
+                    cb.as_ref().unchecked_ref(),
+                    700,
+                )
+                .ok()
+        })
+    });
+    if let Some(id) = timer_id {
+        state.borrow_mut().editor_save_timer = Some(id);
+    }
+}
+
+fn update_word_count(state: &SharedState) {
+    let html = dom::by_id("editor-content")
+        .map(|e| e.inner_html())
+        .unwrap_or_default();
+    let words = count_words_in_html(&html);
+    let mins = (words / 200).max(1);
+    let lang = state.borrow().lang;
+    dom::set_text("editor-word-count", &i18n::fmt_words(lang, words));
+    dom::set_text("editor-read-time", &i18n::fmt_read_min(lang, mins));
+}
+
+fn schedule_word_count(state: &SharedState) {
+    if let Some(id) = state.borrow_mut().word_count_timer.take() {
+        dom::window().clear_timeout_with_handle(id);
+    }
+    let timer_id = WORD_COUNT_CB.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if guard.is_none() {
+            let st_c = state.clone();
+            let cb = Closure::<dyn FnMut()>::new(move || {
+                st_c.borrow_mut().word_count_timer = None;
+                update_word_count(&st_c);
+            });
+            *guard = Some((state.clone(), cb));
+        }
+        guard.as_ref().and_then(|(_, cb)| {
+            dom::window()
+                .set_timeout_with_callback_and_timeout_and_arguments_0(
+                    cb.as_ref().unchecked_ref(),
+                    180,
+                )
+                .ok()
+        })
+    });
+    if let Some(id) = timer_id {
+        state.borrow_mut().word_count_timer = Some(id);
+    }
+}
+
+fn save_selection(state: &SharedState) {
+    let Some(ed) = dom::by_id("editor-content") else {
+        return;
+    };
+    if let Ok(Some(sel)) = dom::window().get_selection()
+        && sel.range_count() > 0
+        && let Ok(range) = sel.get_range_at(0)
+        && let Ok(anc) = range.common_ancestor_container()
+        && ed.contains(Some(&anc))
+        && let Ok(cloned) = range.clone_range().dyn_into::<Range>()
+    {
+        state.borrow_mut().saved_range = Some(cloned);
+    }
+}
+
+pub fn restore_selection(state: &SharedState) {
+    let saved = state.borrow().saved_range.clone();
+    if let Some(r) = saved
+        && let Ok(Some(sel)) = dom::window().get_selection()
+    {
+        let _ = sel.remove_all_ranges();
+        let _ = sel.add_range(&r);
+    }
+}
+
+pub fn place_caret_at_end() {
+    let Some(ed) = dom::by_id("editor-content") else {
+        return;
+    };
+    if let Ok(range) = dom::document().create_range()
+        && let Ok(Some(sel)) = dom::window().get_selection()
+    {
+        let _ = range.select_node_contents(&ed);
+        range.collapse_with_to_start(false);
+        let _ = sel.remove_all_ranges();
+        let _ = sel.add_range(&range);
+    }
+}
+
+#[allow(deprecated)]
+fn exec_cmd(cmd: &str, val: Option<&str>) {
+    if let Ok(doc) = dom::document().dyn_into::<web_sys::HtmlDocument>() {
+        let _ = match val {
+            Some(v) => doc.exec_command_with_show_ui_and_value(cmd, false, v),
+            None => doc.exec_command(cmd),
+        };
+    }
+}
+
+#[allow(deprecated)]
+fn query_cmd_state(cmd: &str) -> bool {
+    dom::document()
+        .dyn_into::<web_sys::HtmlDocument>()
+        .ok()
+        .and_then(|d| d.query_command_state(cmd).ok())
+        .unwrap_or(false)
+}
+
+fn current_block_tag() -> String {
+    let Ok(Some(sel)) = dom::window().get_selection() else {
+        return String::new();
+    };
+    let Some(anchor) = sel.anchor_node() else {
+        return String::new();
+    };
+    let el = if anchor.node_type() == web_sys::Node::ELEMENT_NODE {
+        anchor.dyn_into::<Element>().ok()
+    } else {
+        anchor.parent_element()
+    };
+    el.and_then(|e| e.closest("h1,h2,h3,blockquote,pre,p,div").ok().flatten())
+        .map(|b| b.tag_name().to_lowercase())
+        .unwrap_or_default()
+}
+
+fn update_toolbar_state() {
+    let block = current_block_tag();
+    let cmds = [
+        ("bold", query_cmd_state("bold")),
+        ("italic", query_cmd_state("italic")),
+        ("underline", query_cmd_state("underline")),
+        ("strike", query_cmd_state("strikeThrough")),
+        ("ul", query_cmd_state("insertUnorderedList")),
+        ("ol", query_cmd_state("insertOrderedList")),
+        ("h1", block == "h1"),
+        ("h2", block == "h2"),
+        ("h3", block == "h3"),
+        ("quote", block == "blockquote"),
+    ];
+    for (name, active) in cmds {
+        if let Ok(Some(btn)) = dom::document().query_selector(&format!("#editor-toolbar .toolbar-btn[data-cmd=\"{name}\"]")) {
+            let _ = if active {
+                btn.class_list().add_1("active")
+            } else {
+                btn.class_list().remove_1("active")
+            };
+        }
+    }
+}
+
+pub fn insert_html_at_caret(state: &SharedState, html: &str) {
+    if let Some(ed) = dom::html_by_id("editor-content") {
+        let _ = ed.focus();
+    }
+    restore_selection(state);
+    exec_cmd("insertHTML", Some(html));
+    schedule_editor_save(state);
+    schedule_word_count(state);
+}
+
+pub fn insert_speech_text(state: &SharedState, text: &str) {
+    let norm = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut collapsed = norm.clone();
+    while collapsed.contains("\n\n\n") {
+        collapsed = collapsed.replace("\n\n\n", "\n\n");
+    }
+    let html = escape_html(collapsed.trim()).replace('\n', "<br>");
+    if html.is_empty() {
+        return;
+    }
+    if state.borrow().saved_range.is_none() {
+        place_caret_at_end();
+    }
+    insert_html_at_caret(state, &html);
+    let lang = state.borrow().lang;
+    show_toast(lang.pick("Metin nota eklendi", "Text added to note"), Some("success"), None);
+}
+
+fn handle_toolbar_cmd(state: &SharedState, cmd: &str) {
+    if cmd == "stt" {
+        save_selection(state);
+        crate::ui::stt::open_stt_modal(state);
+        return;
+    }
+    if cmd == "link" {
+        save_selection(state);
+        let selected_text = dom::window()
+            .get_selection()
+            .ok()
+            .flatten()
+            .filter(|s| !s.is_collapsed())
+            .and_then(|s| s.to_string().as_string())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        state.borrow_mut().pending_link_text = selected_text;
+        crate::ui::modals::open_prompt(state, ModalPromptKind::InsertLink);
+        return;
+    }
+    if cmd == "image" {
+        save_selection(state);
+        pick_and_insert_image(state);
+        return;
+    }
+
+    save_selection(state);
+    if let Some(ed) = dom::html_by_id("editor-content") {
+        let _ = ed.focus();
+    }
+    restore_selection(state);
+
+    match cmd {
+        "undo" => exec_cmd("undo", None),
+        "redo" => exec_cmd("redo", None),
+        "bold" => exec_cmd("bold", None),
+        "italic" => exec_cmd("italic", None),
+        "underline" => exec_cmd("underline", None),
+        "strike" => exec_cmd("strikeThrough", None),
+        "ul" => exec_cmd("insertUnorderedList", None),
+        "ol" => exec_cmd("insertOrderedList", None),
+        "mark" => {
+            if let Ok(Some(sel)) = dom::window().get_selection()
+                && !sel.is_collapsed()
+                && sel.range_count() > 0
+                && let Ok(range) = sel.get_range_at(0)
+                && let Ok(frag) = range.extract_contents()
+            {
+                let mark = dom::create_el("mark", "");
+                let _ = mark.append_child(&frag);
+                let _ = range.insert_node(&mark);
+                let _ = range.select_node_contents(&mark);
+                let _ = sel.remove_all_ranges();
+                let _ = sel.add_range(&range);
+            }
+        }
+        "h1" | "h2" | "h3" | "quote" => {
+            let tag = if cmd == "quote" { "blockquote" } else { cmd };
+            let cur = current_block_tag();
+            if cur == tag {
+                exec_cmd("formatBlock", Some("p"));
+            } else {
+                exec_cmd("formatBlock", Some(tag));
+            }
+        }
+        "clear" => {
+            exec_cmd("removeFormat", None);
+            exec_cmd("formatBlock", Some("p"));
+        }
+        _ => {}
+    }
+    save_selection(state);
+    update_toolbar_state();
+    schedule_editor_save(state);
+    schedule_word_count(state);
+}
+
+thread_local! {
+    static IMAGE_PICK_CB: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
+    static IMAGE_READ_CB: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
+    static IMAGE_LOAD_CB: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
+}
+
+fn pick_and_insert_image(state: &SharedState) {
+    if native_bridge::is_available() {
+        let st_c = state.clone();
+        spawn_local(async move {
+            if let Ok(val) = native_bridge::pick_image().await
+                && val.get("ok").and_then(|v| v.as_bool()) == Some(true)
+                && let Some(data_url) = val.get("dataUrl").and_then(|v| v.as_str())
+            {
+                optimize_and_insert_data_url(&st_c, data_url.to_string());
+            }
+        });
+        return;
+    }
+    let input = dom::create_el("input", "hidden");
+    let Ok(inp) = input.clone().dyn_into::<web_sys::HtmlInputElement>() else { return };
+    inp.set_type("file");
+    inp.set_accept("image/*");
+    let _ = dom::body().append_child(&input);
+    let st_c = state.clone();
+    let inp_c = inp.clone();
+    let el_rm = input.clone();
+    let cb = Closure::<dyn FnMut()>::new(move || {
+        el_rm.remove();
+        if let Some(files) = inp_c.files()
+            && let Some(file) = files.get(0)
+        {
+            process_image_file(&st_c, file);
+        }
+    });
+    inp.set_onchange(Some(cb.as_ref().unchecked_ref()));
+    IMAGE_PICK_CB.with(|cell| *cell.borrow_mut() = Some(cb));
+    inp.click();
+}
+
+fn process_image_file(state: &SharedState, file: File) {
+    let reader = match FileReader::new() {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    let r2 = reader.clone();
+    let st_c = state.clone();
+    let cb = Closure::<dyn FnMut()>::new(move || {
+        if let Ok(res) = r2.result()
+            && let Some(data_url) = res.as_string()
+        {
+            optimize_and_insert_data_url(&st_c, data_url);
+        }
+    });
+    reader.set_onload(Some(cb.as_ref().unchecked_ref()));
+    IMAGE_READ_CB.with(|cell| *cell.borrow_mut() = Some(cb));
+    let _ = reader.read_as_data_url(&file);
+}
+
+fn optimize_and_insert_data_url(state: &SharedState, data_url: String) {
+    if data_url.starts_with("data:image/svg+xml") || data_url.starts_with("data:image/gif") {
+        insert_html_at_caret(state, &format!(r#"<img src="{}" alt="">"#, escape_html(&data_url)));
+        return;
+    }
+    let Ok(img) = HtmlImageElement::new() else {
+        insert_html_at_caret(state, &format!(r#"<img src="{}" alt="">"#, escape_html(&data_url)));
+        return;
+    };
+    let img_c = img.clone();
+    let st_c = state.clone();
+    let orig = data_url.clone();
+    let cb = Closure::<dyn FnMut()>::new(move || {
+        let w = img_c.natural_width() as f64;
+        let h = img_c.natural_height() as f64;
+        if w <= 0.0 || h <= 0.0 {
+            insert_html_at_caret(&st_c, &format!(r#"<img src="{}" alt="">"#, escape_html(&orig)));
+            return;
+        }
+        let scale = (MAX_IMAGE_DIM / w.max(h)).min(1.0);
+        if scale >= 1.0 && orig.len() < 500_000 {
+            insert_html_at_caret(&st_c, &format!(r#"<img src="{}" alt="">"#, escape_html(&orig)));
+            return;
+        }
+        let tw = (w * scale).round().max(1.0) as u32;
+        let th = (h * scale).round().max(1.0) as u32;
+        if let Ok(el) = dom::document().create_element("canvas")
+            && let Ok(canvas) = el.dyn_into::<HtmlCanvasElement>()
+        {
+            canvas.set_width(tw);
+            canvas.set_height(th);
+            if let Ok(Some(ctx_obj)) = canvas.get_context("2d")
+                && let Ok(ctx) = ctx_obj.dyn_into::<CanvasRenderingContext2d>()
+            {
+                ctx.set_image_smoothing_enabled(true);
+                let _ = ctx.draw_image_with_html_image_element_and_dw_and_dh(&img_c, 0.0, 0.0, tw as f64, th as f64);
+                let out = canvas
+                    .to_data_url_with_type_and_encoder_options("image/webp", &wasm_bindgen::JsValue::from_f64(IMAGE_QUALITY))
+                    .ok()
+                    .filter(|s| s.starts_with("data:image/webp"))
+                    .or_else(|| {
+                        canvas
+                            .to_data_url_with_type_and_encoder_options("image/jpeg", &wasm_bindgen::JsValue::from_f64(IMAGE_QUALITY))
+                            .ok()
+                    });
+                let chosen = match out {
+                    Some(ref o) if o.len() < orig.len() => o.as_str(),
+                    _ => orig.as_str(),
+                };
+                insert_html_at_caret(&st_c, &format!(r#"<img src="{}" alt="">"#, escape_html(chosen)));
+                return;
+            }
+        }
+        insert_html_at_caret(&st_c, &format!(r#"<img src="{}" alt="">"#, escape_html(&orig)));
+    });
+    img.set_onload(Some(cb.as_ref().unchecked_ref()));
+    IMAGE_LOAD_CB.with(|cell| *cell.borrow_mut() = Some(cb));
+    img.set_src(&data_url);
+}
+
+pub fn toggle_focus_mode(state: &SharedState) {
+    let next = {
+        let mut st = state.borrow_mut();
+        st.settings.focus_mode = !st.settings.focus_mode;
+        st.persist_settings();
+        st.settings.focus_mode
+    };
+    dom::toggle_body_class("focus-mode", next);
+    if let Some(btn) = dom::by_id("btn-focus-mode") {
+        let _ = if next {
+            btn.class_list().add_1("active")
+        } else {
+            btn.class_list().remove_1("active")
+        };
+        let _ = btn.set_attribute("aria-pressed", if next { "true" } else { "false" });
+    }
+}
+
+pub fn setup_editor_events(state: &SharedState) {
+    let st_back = state.clone();
+    dom::on_click_id("btn-back-from-editor", move |_| close_item_editor(&st_back));
+    let st_title = state.clone();
+    dom::on_click_id("editor-title", move |_| {
+        crate::ui::modals::open_prompt(&st_title, ModalPromptKind::RenameEditorTitle);
+    });
+    let st_stt = state.clone();
+    dom::on_click_id("btn-stt", move |_| {
+        save_selection(&st_stt);
+        crate::ui::stt::open_stt_modal(&st_stt);
+    });
+    let st_fm = state.clone();
+    dom::on_click_id("btn-focus-mode", move |_| toggle_focus_mode(&st_fm));
+    let st_fe = state.clone();
+    dom::on_click_id("btn-focus-exit", move |_| toggle_focus_mode(&st_fe));
+
+    // Editor export / share
+    let st_sh = state.clone();
+    dom::on_click_id("btn-share-item", move |_| {
+        close_all_dropdown_menus();
+        flush_editor_save(&st_sh);
+        let (sid, gid, iid) = {
+            let st = st_sh.borrow();
+            (st.active_section_id.clone(), st.active_group_id.clone(), st.active_item_id.clone())
+        };
+        if let (Some(section_id), Some(item_id)) = (sid, iid) {
+            crate::ui::modals::open_share_send(&st_sh, ShareTarget::Item { section_id, group_id: gid, item_id });
+        }
+    });
+    let st_pdf = state.clone();
+    dom::on_click_id("btn-export-pdf", move |_| {
+        close_all_dropdown_menus();
+        flush_editor_save(&st_pdf);
+        let (title, html) = current_editor_title_and_html(&st_pdf);
+        let lang = st_pdf.borrow().lang;
+        spawn_local(async move {
+            let res = if native_bridge::is_available() {
+                native_bridge::export_pdf(&title, &html).await
+            } else {
+                native_bridge::print_html_iframe(&title, &html)
+            };
+            match res {
+                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) && v.get("printed").and_then(|b| b.as_bool()) != Some(true) => {
+                    show_toast(lang.pick("PDF olarak dışa aktarıldı", "Exported as PDF"), Some("success"), None);
+                }
+                Ok(v) if v.get("canceled").and_then(|b| b.as_bool()) != Some(true) && v.get("error").is_some() => {
+                    show_toast(lang.pick("PDF dışa aktarılamadı", "PDF export failed"), Some("danger"), None);
+                }
+                Err(_) => show_toast(lang.pick("PDF dışa aktarılamadı", "PDF export failed"), Some("danger"), None),
+                _ => {}
+            }
+        });
+    });
+    let st_txt = state.clone();
+    dom::on_click_id("btn-export-txt", move |_| {
+        close_all_dropdown_menus();
+        flush_editor_save(&st_txt);
+        let (title, html) = current_editor_title_and_html(&st_txt);
+        let txt = html_to_plain_text(&html);
+        let lang = st_txt.borrow().lang;
+        spawn_local(async move {
+            let res = if native_bridge::is_available() {
+                native_bridge::save_text_file(&title, &txt, "txt").await
+            } else {
+                let fname = format!("{}.txt", yaznot_core::text::sanitize_file_name(&title));
+                native_bridge::download_blob_text(&txt, &fname, "text/plain;charset=utf-8")
+            };
+            if let Ok(v) = res && v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                show_toast(lang.pick("TXT olarak dışa aktarıldı", "Exported as TXT"), Some("success"), None);
+            }
+        });
+    });
+    let st_md = state.clone();
+    dom::on_click_id("btn-export-md", move |_| {
+        close_all_dropdown_menus();
+        flush_editor_save(&st_md);
+        let (title, html) = current_editor_title_and_html(&st_md);
+        let md = format!("# {title}\n\n{}", html_to_markdown(&html));
+        let lang = st_md.borrow().lang;
+        spawn_local(async move {
+            let res = if native_bridge::is_available() {
+                native_bridge::save_text_file(&title, &md, "md").await
+            } else {
+                let fname = format!("{}.md", yaznot_core::text::sanitize_file_name(&title));
+                native_bridge::download_blob_text(&md, &fname, "text/markdown;charset=utf-8")
+            };
+            if let Ok(v) = res && v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                show_toast(lang.pick("Markdown olarak dışa aktarıldı", "Exported as Markdown"), Some("success"), None);
+            }
+        });
+    });
+
+    // Toolbar buttons (mousedown preventDefault keeps caret alive)
+    if let Ok(btns) = dom::document().query_selector_all("#editor-toolbar .toolbar-btn[data-cmd]") {
+        for i in 0..btns.length() {
+            if let Some(node) = btns.item(i)
+                && let Ok(el) = node.dyn_into::<Element>()
+            {
+                let cmd = el.get_attribute("data-cmd").unwrap_or_default();
+                let st_md = state.clone();
+                dom::on_event(el.as_ref(), "mousedown", move |e| {
+                    e.prevent_default();
+                    save_selection(&st_md);
+                });
+                let st_c = state.clone();
+                dom::on_event(el.as_ref(), "click", move |_| handle_toolbar_cmd(&st_c, &cmd));
+            }
+        }
+    }
+
+    // Contenteditable events
+    if let Some(ed) = dom::by_id("editor-content") {
+        let st_in = state.clone();
+        dom::on_event(ed.as_ref(), "input", move |_| {
+            schedule_editor_save(&st_in);
+            schedule_word_count(&st_in);
+        });
+
+        let st_paste = state.clone();
+        dom::on_event(ed.as_ref(), "paste", move |e| {
+            let Ok(ce) = e.dyn_into::<ClipboardEvent>() else { return; };
+            let Some(dt) = ce.clipboard_data() else { return; };
+            let items = dt.items();
+            for i in 0..items.length() {
+                if let Some(item) = items.get(i)
+                    && item.type_().starts_with("image/")
+                    && let Ok(Some(file)) = item.get_as_file()
+                {
+                    ce.prevent_default();
+                    save_selection(&st_paste);
+                    process_image_file(&st_paste, file);
+                    return;
+                }
+            }
+            if let Ok(html) = dt.get_data("text/html") && !html.is_empty() {
+                ce.prevent_default();
+                let clean = sanitize_html(&html);
+                if !clean.is_empty() {
+                    exec_cmd("insertHTML", Some(&clean));
+                } else if let Ok(plain) = dt.get_data("text/plain") {
+                    exec_cmd("insertText", Some(&plain));
+                }
+                schedule_editor_save(&st_paste);
+                schedule_word_count(&st_paste);
+            }
+        });
+
+        dom::on_event(ed.as_ref(), "dragover", |e| {
+            e.prevent_default();
+            if let Ok(de) = e.dyn_into::<DragEvent>()
+                && let Some(dt) = de.data_transfer()
+            {
+                dt.set_drop_effect("copy");
+            }
+        });
+        let st_drop = state.clone();
+        dom::on_event(ed.as_ref(), "drop", move |e| {
+            let Ok(de) = e.dyn_into::<DragEvent>() else { return; };
+            let Some(dt) = de.data_transfer() else { return; };
+            if let Some(files) = dt.files() && files.length() > 0 {
+                de.prevent_default();
+                save_selection(&st_drop);
+                for i in 0..files.length() {
+                    if let Some(f) = files.get(i) && f.type_().starts_with("image/") {
+                        process_image_file(&st_drop, f);
+                    }
+                }
+            }
+        });
+
+        dom::on_event(ed.as_ref(), "click", |e| {
+            if let Some(t) = e.target().and_then(|t| t.dyn_into::<Element>().ok())
+                && let Ok(Some(anchor)) = t.closest("a[href]")
+                && let Some(href) = anchor.get_attribute("href")
+            {
+                e.prevent_default();
+                spawn_local(async move {
+                    if native_bridge::is_available() {
+                        let _ = native_bridge::open_external(&href).await;
+                    } else {
+                        let _ = native_bridge::open_external_url(&href);
+                    }
+                });
+            }
+        });
+    }
+
+    // Selection change debounced 120ms
+    let st_sel = state.clone();
+    dom::on_event(dom::document().as_ref(), "selectionchange", move |_| {
+        if st_sel.borrow().active_view != ActiveView::Editor {
+            return;
+        }
+        save_selection(&st_sel);
+        if let Some(id) = st_sel.borrow_mut().toolbar_state_timer.take() {
+            dom::window().clear_timeout_with_handle(id);
+        }
+        let timer_id = TOOLBAR_STATE_CB.with(|cell| {
+            let mut guard = cell.borrow_mut();
+            if guard.is_none() {
+                let st_t = st_sel.clone();
+                let cb = Closure::<dyn FnMut()>::new(move || {
+                    st_t.borrow_mut().toolbar_state_timer = None;
+                    update_toolbar_state();
+                });
+                *guard = Some((st_sel.clone(), cb));
+            }
+            guard.as_ref().and_then(|(_, cb)| {
+                dom::window()
+                    .set_timeout_with_callback_and_timeout_and_arguments_0(
+                        cb.as_ref().unchecked_ref(),
+                        120,
+                    )
+                    .ok()
+            })
+        });
+        if let Some(id) = timer_id {
+            st_sel.borrow_mut().toolbar_state_timer = Some(id);
+        }
+    });
+
+    // Scroll compact header on mobile
+    let st_sc = state.clone();
+    if let Some(mc) = dom::by_id("main-content") {
+        let mc_ref = mc.clone();
+        dom::on_event(mc.as_ref(), "scroll", move |_| {
+            if st_sc.borrow().active_view == ActiveView::Editor {
+                dom::toggle_body_class("editor-compact", mc_ref.scroll_top() > 48);
+            }
+        });
+    }
+}
+
+fn current_editor_title_and_html(state: &SharedState) -> (String, String) {
+    let st = state.borrow();
+    let title = st
+        .active_section_id
+        .as_deref()
+        .zip(st.active_item_id.as_deref())
+        .and_then(|(sid, iid)| st.find_item(sid, st.active_group_id.as_deref(), iid))
+        .map(|i| i.title.clone())
+        .unwrap_or_else(|| "Belge".to_string());
+    let html = dom::by_id("editor-content")
+        .map(|e| sanitize_html(&e.inner_html()))
+        .unwrap_or_default();
+    (title, html)
+}
