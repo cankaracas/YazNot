@@ -1,0 +1,42 @@
+[package]
+name = "yaznot-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["pdf-wasm"]
+pdf-wasm = ["yaznot-core/pdf"]
+
+[dependencies]
+yaznot-core = { path = "../yaznot-core" }
+yaznot-cloud = { path = "../yaznot-cloud" }
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
+web-sys = { workspace = true, features = [
+    "Window", "Document", "HtmlDocument", "Element", "HtmlElement", "HtmlInputElement",
+    "HtmlTextAreaElement", "HtmlSelectElement", "HtmlButtonElement",
+    "HtmlImageElement", "HtmlCanvasElement", "CanvasRenderingContext2d",
+    "Node", "NodeList", "HtmlCollection", "DocumentFragment", "DomTokenList", "CssStyleDeclaration",
+    "Event", "EventTarget", "KeyboardEvent", "MouseEvent", "TouchEvent", "console",
+    "TouchList", "Touch", "DragEvent", "DataTransfer", "DataTransferItemList",
+    "DataTransferItem", "ClipboardEvent", "Storage", "Location", "History", "Navigator",
+    "Clipboard", "Selection", "Range", "DomRect", "Worker", "MessageEvent",
+    "ErrorEvent", "CacheStorage", "Cache", "Response", "ResponseInit",
+    "Headers", "Request", "RequestInit", "RequestMode", "AbortController",
+    "AbortSignal", "ReadableStream", "ReadableStreamDefaultReader",
+    "Crypto", "SubtleCrypto", "MediaDevices", "MediaStream", "MediaStreamConstraints",
+    "MediaStreamTrack", "MediaRecorder", "MediaRecorderOptions", "BlobEvent",
+    "AudioContext", "AudioBuffer", "MediaStreamAudioSourceNode", "AnalyserNode",
+    "ServiceWorkerContainer", "Blob", "BlobPropertyBag", "Url",
+    "File", "FileList", "FileReader", "ScrollToOptions", "ScrollBehavior",
+    "ScrollIntoViewOptions", "ScrollLogicalPosition", "FocusOptions",
+    "MediaQueryList"
+] }
