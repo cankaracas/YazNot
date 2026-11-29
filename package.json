@@ -1,0 +1,30 @@
+{
+  "name": "yaznot",
+  "productName": "YazNot",
+  "version": "1.0.0",
+  "description": "Offline-first, cloud-synced notebook for Windows, phones, and tablets (PWA) with on-device speech-to-text.",
+  "author": "YazNot contributors",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "notes",
+    "tauri",
+    "rust",
+    "pwa",
+    "speech-to-text",
+    "supabase"
+  ],
+  "scripts": {
+    "build:wasm": "cargo run -p yaznot-cli -- build-wasm",
+    "build:pwa": "cargo run -p yaznot-cli -- build-pwa",
+    "build:desktop": "cargo run -p yaznot-cli -- build-desktop",
+    "serve": "cargo run -p yaznot-cli -- serve",
+    "audit": "cargo run -p yaznot-cli -- audit",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.9.0"
+  }
+}

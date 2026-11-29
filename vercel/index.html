@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="tr" data-lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YazNot — Windows, Telefon ve Tablet İçin Çevrimdışı Öncelikli Not Defteri</title>
+<meta name="description" content="Windows masaüstü ile Android ve iOS telefon ve tabletler için açık kaynak not uygulaması. Notlarınız önce cihazınızda kaydedilir, internet gelince eşitlenir; Türkçe ve İngilizce sesli notlar tamamen cihazınızda yazıya dönüşür.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0b0c">
+<meta name="format-detection" content="telephone=no">
+<link rel="canonical" href="https://yaznot.vercel.app/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="YazNot">
+<meta property="og:url" content="https://yaznot.vercel.app/">
+<meta property="og:title" content="YazNot — Sakin, Hızlı ve Çevrimdışı Not Defteri">
+<meta property="og:description" content="İnternet yokken bile yazın, sesinizi cihazınızda yazıya çevirin, tüm cihazlarınızda aynı defterle devam edin. Ücretsiz ve açık kaynak.">
+<meta property="og:image" content="https://yaznot.vercel.app/app-shot.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="730">
+<meta property="og:locale" content="tr_TR">
+<meta property="og:locale:alternate" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" href="favicon-32.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+<script>
+(function () {
+  try {
+    var query = new URLSearchParams(location.search).get('lang');
+    var lang = query;
+    if (lang !== 'tr' && lang !== 'en') lang = localStorage.getItem('yaznot_site_lang');
+    if (lang !== 'tr' && lang !== 'en') {
+      var browser = String(navigator.language || 'tr').toLowerCase();
+      lang = browser.indexOf('tr') === 0 ? 'tr' : 'en';
+    }
+    document.documentElement.lang = lang;
+    document.documentElement.dataset.lang = lang;
+  } catch (e) {}
+})();
+</script>
+<script>
+(function () {
+  var query = location.search || '';
+  var hash = location.hash || '';
+  if (/[?&]code=|access_token=|refresh_token=|error_description=|type=recovery/.test(query + hash)) {
+    location.replace('app/' + query + hash);
+    return;
+  }
+  var standalone = window.matchMedia('(display-mode: standalone)').matches ||
+    window.navigator.standalone === true;
+  if (standalone) location.replace('app/');
+})();
+</script>
+<script src="site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main" data-i18n="skip">İçeriğe geç</a>
+
+<header class="topbar">
+  <a class="brand" href="#main" aria-label="YazNot">
+    <img src="logo-mark.png" alt="" width="28" height="28">
+    <span class="brand-name">YazNot</span>
+    <span class="brand-version">1.0</span>
+  </a>
+  <nav class="topnav" aria-label="Gezinme menüsü" data-i18n-aria="nav.aria">
+    <a href="#film" data-i18n="nav.film">Tanıtım</a>
+    <a href="#works" data-i18n="nav.works">Özellikler</a>
+    <a href="#devices" data-i18n="nav.devices">Platformlar</a>
+    <a href="#guide" data-i18n="nav.guide">Kılavuz</a>
+    <a href="https://github.com/cankaracas/YazNot" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+  </nav>
+  <div class="top-actions">
+    <div class="lang" role="group" aria-label="Dil / Language">
+      <button type="button" data-set-lang="tr" aria-pressed="true">TR</button>
+      <button type="button" data-set-lang="en" aria-pressed="false">EN</button>
+    </div>
+    <a class="top-cta" href="app/" data-i18n="nav.open">Uygulamayı Aç</a>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <p class="kicker" data-i18n="hero.kicker">YazNot 1.0 · Windows, Telefon ve Tablet</p>
+        <h1 data-i18n-html="hero.title">Düşünceleriniz için<br><em>sakin bir defter.</em></h1>
+        <p class="lead" data-i18n="hero.lead">Notlarınız önce cihazınıza kaydedilir; internet kesilse de yazmaya devam edersiniz, bağlantı döndüğünde hesabınızla kendiliğinden eşitlenir. Sesinizi yazıya çeviren yapay zekâ modeli de doğrudan cihazınızda çalışır — kayıtlarınız hiçbir sunucuya gönderilmez.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href="app/">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.6"/><path d="M10.5 19h3"/></svg>
+            <span><b data-i18n="hero.open">Mobil ve Web'de Aç</b><small data-i18n="hero.openSub">Android ve iOS telefon/tabletler için mağazasız kurulum (PWA)</small></span>
+          </a>
+          <a class="btn btn-line" href="YazNot-Setup-1.0.0.exe" download>
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3.5v11"/><path d="M7.5 10.5l4.5 4.5 4.5-4.5"/><path d="M4 20h16"/></svg>
+            <span><b data-i18n="hero.download">Windows için İndir</b><small data-i18n="hero.downloadSub">2,0 MB · Windows 10 ve 11 kurulumu</small></span>
+          </a>
+        </div>
+        <p class="hero-meta" data-i18n="hero.meta">Ücretsiz · Açık kaynak (MIT) · Reklamsız ve izlemesiz</p>
+      </div>
+
+      <figure class="hero-visual">
+        <div class="browser">
+          <div class="browser-bar">
+            <span class="browser-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="browser-title">YazNot 1.0</span>
+          </div>
+          <img src="app-shot-tr.png" data-shot-tr="app-shot-tr.png" data-shot-en="app-shot.png" alt="YazNot uygulamasının bölüm ve not görünümü" width="1200" height="730" data-i18n-alt="hero.alt">
+        </div>
+        <figcaption data-i18n="hero.caption">Gerçek uygulama arayüzü · örnek hesap</figcaption>
+      </figure>
+    </div>
+    <div class="wrap proof" aria-label="Öne çıkan özellikler" data-i18n-aria="proof.aria">
+      <span data-i18n="proof.offline">Anında açılış · çevrimdışı eşitleme</span>
+      <span data-i18n="proof.speech">Cihazda çalışan sesli not</span>
+      <span data-i18n="proof.backup">Günlük otomatik masaüstü yedek</span>
+      <span data-i18n="proof.export">PDF, Markdown ve TXT desteği</span>
+    </div>
+  </section>
+
+  <section class="section film" id="film">
+    <div class="wrap">
+      <div class="section-head">
+        <div>
+          <p class="kicker" data-i18n="film.kicker">Kısa tanıtım</p>
+          <h2 data-i18n="film.title">37 saniyede YazNot deneyimi.</h2>
+        </div>
+        <p class="section-lead" data-i18n="film.lead">Gerçek arayüz görüntüleriyle hazırlanmış, sessiz ve doğrudan bir bakış.</p>
+      </div>
+      <div class="film-frame">
+        <video id="promo-video" controls playsinline preload="none" poster="tanitim-kapak.png" data-poster-tr="tanitim-kapak.png" data-poster-en="tanitim-en-kapak.png" width="1920" height="1080" aria-label="YazNot tanıtım filmi" data-i18n-aria="film.aria">
+          <source src="tanitim.mp4" type="video/mp4" data-src-tr="tanitim.mp4" data-src-en="tanitim-en.mp4">
+          <span data-i18n-html="film.fallback">Tarayıcınız videoyu oynatamıyor. <a href="tanitim.mp4">MP4 olarak indirin</a>.</span>
+        </video>
+      </div>
+      <p class="film-meta" data-i18n="film.meta">37 sn · sessiz · 1080p</p>
+    </div>
+  </section>
+
+  <section class="section works" id="works">
+    <div class="wrap">
+      <div class="section-head">
+        <div>
+          <p class="kicker" data-i18n="works.kicker">Temel yetenekler</p>
+          <h2 data-i18n="works.title">Yazın. Konuşun. Güvende tutun.</h2>
+        </div>
+        <p class="section-lead" data-i18n="works.lead">Gereksiz karmaşadan arındırılmış üç temel işlev: düzenli yazmak, sesi yerel olarak metne çevirmek ve tüm cihazlarda aynı defterle buluşmak.</p>
+      </div>
+      <div class="works-grid">
+        <article>
+          <span class="num">01</span>
+          <h3 data-i18n="works.oneTitle">Yazın.</h3>
+          <p data-i18n="works.oneBody">Düz listeler ya da alt kategorili bölümlerle çalışın. Başlık, liste, alıntı, bağlantı ve görsel desteği; canlı kelime sayısı ve okuma süresi elinizin altında. Her satır yazdığınız anda kaydedilir.</p>
+        </article>
+        <article>
+          <span class="num">02</span>
+          <h3 data-i18n="works.twoTitle">Konuşun.</h3>
+          <p data-i18n="works.twoBody">Mikrofonu açın ve konuşun; Türkçe, İngilizce ya da karma konuşmalar Rust/WebAssembly çekirdeğiyle cihazınızda yazıya dönüşsün. 2 dakikaya kadar canlı kayıt veya 5 dakikaya kadar ses dosyası desteği. Model ilk kullanımda bir kez indirilir, sonra tamamen çevrimdışı çalışır.</p>
+        </article>
+        <article>
+          <span class="num">03</span>
+          <h3 data-i18n="works.threeTitle">Güvende tutun.</h3>
+          <p data-i18n="works.threeBody">Açılışta notlarınız cihazınızdaki yerel IndexedDB önbelleğinden anında yüklenir, bulut eşitlemesi arka planda çalışır. Masaüstünde her gün otomatik yedek alınır ve hesap başına son 7 kopya güvenle saklanır.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section tools" id="tools">
+    <div class="wrap">
+      <div class="section-head">
+        <div>
+          <p class="kicker" data-i18n="tools.kicker">Ayrıntılar</p>
+          <h2 data-i18n="tools.title">Yazının önüne geçmeyen güçlü araçlar.</h2>
+        </div>
+        <p class="section-lead" data-i18n="tools.lead">Gelişmiş özellikler klavye kısayollarının ve sade menülerin arkasında durur; editörde görsel kalabalık yoktur.</p>
+      </div>
+      <dl class="spec">
+        <div class="spec-row">
+          <dt data-i18n="tools.searchTitle">Anlık arama</dt>
+          <dd data-i18n-html="tools.searchBody"><code>Ctrl + K</code> ile tüm notlarda başlık ve içerik arayın; <code>Ctrl + F</code> ile yalnızca açık bölümde filtreleyin.</dd>
+        </div>
+        <div class="spec-row">
+          <dt data-i18n="tools.focusTitle">Odak ve okuma</dt>
+          <dd data-i18n-html="tools.focusBody"><code>Ctrl + Shift + F</code> ile dikkat dağıtan her şeyi gizleyin. Oku modu, bir bölümü kitap gibi tek sayfada açar ve ilerlemeyi yüzdeyle gösterir.</dd>
+        </div>
+        <div class="spec-row">
+          <dt data-i18n="tools.sectionsTitle">Esnek düzen</dt>
+          <dd data-i18n="tools.sectionsBody">Düz liste veya alt kategorili yapı; emoji, renk vurgusu, liste ya da kart görünümü. Bölümleri sürükleyip bırakarak sıralayın.</dd>
+        </div>
+        <div class="spec-row">
+          <dt data-i18n="tools.trashTitle">Geri dönüşüm</dt>
+          <dd data-i18n="tools.trashBody">Silinen bölüm, grup ve notlar 30 gün boyunca geri dönüşüm kutusunda korunur. Bildirimdeki Geri Al ile anında kurtarabilirsiniz.</dd>
+        </div>
+        <div class="spec-row">
+          <dt data-i18n="tools.backupTitle">Yedekleme</dt>
+          <dd data-i18n="tools.backupBody">Masaüstünde günlük otomatik yedek (hesap başına son 7 kopya). İstediğiniz an taşınabilir JSON yedeği alıp geri yükleyebilirsiniz.</dd>
+        </div>
+        <div class="spec-row">
+          <dt data-i18n="tools.transferTitle">İçe ve dışa aktar</dt>
+          <dd data-i18n="tools.transferBody">Notları PDF, TXT veya Markdown olarak dışa aktarın. TXT, Markdown ve metin tabanlı PDF dosyalarını güvenle içe aktarın.</dd>
+        </div>
+        <div class="spec-row">
+          <dt data-i18n="tools.sharingTitle">Paylaşım</dt>
+          <dd data-i18n="tools.sharingBody">Bir bölümü, grubu veya notu e-postayla gönderin. Alıcı Paylaşımlar → Gelen sekmesinden kabul edip kendi defterine eklesin.</dd>
+        </div>
+        <div class="spec-row">
+          <dt data-i18n="tools.accountsTitle">Çoklu hesap</dt>
+          <dd data-i18n="tools.accountsBody">Aynı cihazda birden fazla hesabı açık tutun. Her hesabın notları, geri dönüşümü ve ayarları birbirinden tamamen ayrıdır.</dd>
+        </div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="section devices" id="devices">
+    <div class="wrap">
+      <div class="section-head">
+        <div>
+          <p class="kicker" data-i18n="devices.kicker">Platformlar</p>
+          <h2 data-i18n="devices.title">Tek defter, her cihazda.</h2>
+        </div>
+        <p class="section-lead" data-i18n="devices.lead">Bilgisayarınızda uzun notlar üzerinde çalışın; telefon ve tabletinizde ana ekranınıza eklediğiniz PWA mobil sürümüyle her yerden devam edin.</p>
+      </div>
+
+      <div class="device-grid">
+        <article class="device desktop-card">
+          <p class="device-label" data-i18n="devices.desktopLabel">Windows Masaüstü</p>
+          <h3 data-i18n="devices.desktopTitle">Hafif ve yerel uygulama.</h3>
+          <p data-i18n="devices.desktopBody">Yalnızca 2,0 MB tek kurulum dosyası. Tauri 2, saf Rust ve Windows 10/11 üzerindeki yerleşik WebView2 ile düşük RAM tüketerek çalışır.</p>
+          <ul class="detail-list">
+            <li data-i18n="devices.desktopOne">Yerel PDF dışa/içe aktarma (saf Rust) ve doğrudan diske kaydetme</li>
+            <li data-i18n="devices.desktopTwo">Her gün otomatik yerel JSON yedekleme (son 7 kopya)</li>
+            <li data-i18n="devices.desktopThree">İlk açılışta eski yedeklerden tek tıkla veri taşıma</li>
+          </ul>
+          <a class="btn btn-line" href="YazNot-Setup-1.0.0.exe" download>
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3.5v11"/><path d="M7.5 10.5l4.5 4.5 4.5-4.5"/><path d="M4 20h16"/></svg>
+            <span><b data-i18n="devices.desktopCta">Windows için İndir</b><small data-i18n="devices.desktopCtaSub">2,0 MB · Windows 10/11 (64-bit)</small></span>
+          </a>
+          <p class="fine" data-i18n="devices.desktopNote">Kurulum dosyası henüz kod imzalı değildir. Windows SmartScreen uyarırsa: Daha fazla bilgi → Yine de çalıştır adımlarını izleyin.</p>
+        </article>
+
+        <article class="device phone-card">
+          <p class="device-label" data-i18n="devices.phoneLabel">Telefon ve Tablet · Android / iOS (PWA)</p>
+          <h3 data-i18n="devices.phoneTitle">Mobil sürüm: mağazasız, tam ekran uygulama.</h3>
+          <p data-i18n="devices.phoneBody">YazNot'un telefon ve tablet sürümü PWA olarak sunulur. Tamamen ücretsiz ve kâr amacı gütmeyen açık kaynak bir proje olduğu için App Store veya Play Store yerine doğrudan ana ekranınıza kurulur; tam ekran açılır, çevrimdışı çalışır ve Windows ile anında eşitlenir.</p>
+          <ol class="phone-steps">
+            <li><span>01</span><b data-i18n="devices.phoneOne">Telefon veya tabletinizin tarayıcısında YazNot'u açın.</b></li>
+            <li><span>02</span><b data-i18n="devices.phoneTwo">Ana ekranınıza ekleyip gerçek bir mobil uygulama gibi kullanın.</b></li>
+          </ol>
+          <a class="text-link" href="app/" data-i18n="devices.phoneCta">Telefon / Tablette Aç →</a>
+          <p class="fine" data-i18n="devices.phoneNote">Android (Chrome): Menü → Uygulamayı yükle · iPhone / iPad (Safari): Paylaş → Ana Ekrana Ekle</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section guide" id="guide">
+    <div class="wrap guide-grid">
+      <div class="book" aria-hidden="true">
+        <div class="book-face">
+          <img src="logo-mark.png" alt="" width="34" height="34">
+          <p class="book-name">YazNot</p>
+          <p class="book-sub" data-i18n="guide.cover">Kullanım Kılavuzu</p>
+          <p class="book-edition">1.0</p>
+        </div>
+      </div>
+      <div class="guide-copy">
+        <p class="kicker" data-i18n="guide.kicker">Kullanım kılavuzu</p>
+        <h2 data-i18n="guide.title">Aradığınız her yanıt uygulamanın içinde.</h2>
+        <p class="section-lead" data-i18n="guide.lead">Her ekranın sağ alt köşesindeki ? düğmesi çevrimdışı çalışan kapsamlı kılavuzu açar. Dilerseniz PDF sürümünü de indirebilirsiniz.</p>
+        <ul class="topics">
+          <li><span>01</span><b data-i18n="guide.topic1">Başlarken, bölümler ve düzen</b></li>
+          <li><span>02</span><b data-i18n="guide.topic2">Cihazda sesten metne dikte</b></li>
+          <li><span>03</span><b data-i18n="guide.topic3">Yedekleme, içe/dışa aktarma ve paylaşım</b></li>
+          <li><span>04</span><b data-i18n="guide.topic4">Klavye kısayolları ve sorun giderme</b></li>
+        </ul>
+        <div class="guide-actions">
+          <a class="btn btn-line" href="kilavuz.pdf" target="_blank" rel="noopener" data-guide-pdf>
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3.5h7l5 5V20a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 20V5a1.5 1.5 0 0 1 1.5-1.5z"/><path d="M13 3.5v5h5"/></svg>
+            <span data-i18n="guide.pdf">PDF Kılavuzu Aç</span>
+          </a>
+          <a class="text-link" href="app/" data-i18n="guide.open">Uygulamayı Başlat →</a>
+        </div>
+        <p class="fine" data-i18n="guide.pdfNote">PDF · 8 sayfa · Türkçe</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section faq" id="faq">
+    <div class="wrap">
+      <div class="section-head">
+        <div>
+          <p class="kicker" data-i18n="faq.kicker">Sık sorulanlar</p>
+          <h2 data-i18n="faq.title">Merak edilenler.</h2>
+        </div>
+        <p class="section-lead" data-i18n="faq.lead">Kullanmaya başlamadan önce bilmeniz gereken temel noktalar.</p>
+      </div>
+      <div class="faq-list">
+        <details>
+          <summary data-i18n="faq.q1">YazNot tamamen ücretsiz mi?</summary>
+          <p data-i18n="faq.a1">Evet. YazNot, MIT lisansıyla yayınlanan ücretsiz, kâr amacı gütmeyen ve açık kaynaklı bir yazılımdır. Windows masaüstü uygulaması da telefon ve tabletler için sunulan PWA mobil sürümü de tamamen ücretsizdir; reklam veya abonelik içermez.</p>
+        </details>
+        <details>
+          <summary data-i18n="faq.q2">Kullanmak için hesap açmam gerekir mi?</summary>
+          <p data-i18n="faq.a2">Evet. Notlarınızın cihazlar arasında eşitlenebilmesi için Google hesabınızla veya e-postanıza gelen tek kullanımlık kodla giriş yapmanız gerekir. Aynı cihazda birden fazla hesap kullanabilirsiniz.</p>
+        </details>
+        <details>
+          <summary data-i18n="faq.q3">Notlarım nerede saklanıyor?</summary>
+          <p data-i18n="faq.a3">Notlarınız önce cihazınızdaki yerel IndexedDB veritabanına kaydedilir, ardından hesabınıza bağlı Supabase veritabanıyla eşitlenir. Uygulamada analitik veya takip kodu yoktur; tüm verilerinizi istediğiniz an JSON, Markdown, TXT veya PDF olarak dışa aktarabilirsiniz.</p>
+        </details>
+        <details>
+          <summary data-i18n="faq.q4">Ses kayıtlarım herhangi bir sunucuya gönderiliyor mu?</summary>
+          <p data-i18n="faq.a4">Hayır. Ses çözümleme tamamen cihazınızda çalışır. İlk kullanımda yaklaşık 56 MB boyutundaki model bir kez indirilir ve önbelleğe alınır; kayıtlarınız ve ses dosyalarınız hiçbir zaman cihaz dışına çıkmaz.</p>
+        </details>
+        <details>
+          <summary data-i18n="faq.q5">Hangi dilleri destekliyor?</summary>
+          <p data-i18n="faq.a5">Arayüz, kullanım kılavuzu ve sesten metne motoru Türkçe ve İngilizce dillerini destekler. Dili istediğiniz zaman ⋯ → Ayarlar → Dil üzerinden değiştirebilirsiniz.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-grid">
+    <div class="footer-brand">
+      <a class="brand" href="#main">
+        <img src="logo-mark.png" alt="" width="24" height="24">
+        <span class="brand-name">YazNot</span>
+      </a>
+      <p data-i18n="footer.tagline">Notlarınız her zaman size aittir. İstediğiniz cihazda yazın, dilediğiniz formatta dışa aktarın.</p>
+    </div>
+    <nav class="footer-nav" aria-label="Alt bağlantılar" data-i18n-aria="footer.navAria">
+      <a href="app/" data-i18n="footer.app">Mobil / Web</a>
+      <a href="YazNot-Setup-1.0.0.exe" download data-i18n="footer.download">Windows</a>
+      <a href="kilavuz.pdf" data-guide-pdf data-i18n="footer.guide">Kılavuz</a>
+      <a href="https://github.com/cankaracas/YazNot" target="_blank" rel="noopener">GitHub ↗</a>
+      <a href="https://github.com/cankaracas/YazNot/blob/main/docs/PRIVACY.md" target="_blank" rel="noopener" data-i18n="footer.privacy">Gizlilik</a>
+      <a href="https://github.com/cankaracas/YazNot/blob/main/LICENSE" target="_blank" rel="noopener">MIT</a>
+    </nav>
+  </div>
+  <div class="wrap colophon">
+    <span data-i18n="footer.colophon">Açık kaynak · MIT Lisansı</span>
+    <span>© 2026 YazNot</span>
+  </div>
+</footer>
+</body>
+</html>
