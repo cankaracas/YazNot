@@ -5285,7 +5285,7 @@ dependencies = [
 name = "yaznot-cloud"
 version = "1.0.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "getrandom 0.3.4",
  "js-sys",
  "serde",
@@ -5311,7 +5311,7 @@ dependencies = [
 name = "yaznot-desktop"
 version = "1.0.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "mimalloc",
  "open",
  "percent-encoding",
