@@ -1,0 +1,22 @@
+[package]
+name = "yaznot-stt-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Pure Rust on-device Speech-to-Text DSP, resampler, SentencePiece, CTC, and Beam Search core for YazNot"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+wasm = ["dep:wasm-bindgen", "dep:js-sys"]
+
+[dependencies]
+flate2.workspace = true
+js-sys = { workspace = true, optional = true }
+wasm-bindgen = { workspace = true, optional = true }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

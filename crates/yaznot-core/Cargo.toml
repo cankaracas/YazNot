@@ -1,0 +1,23 @@
+[package]
+name = "yaznot-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Pure Rust core models, Markdown, HTML sanitizer/converter, Turkish search, i18n, guide, and PDF extractor for YazNot"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+pdf = ["dep:lopdf"]
+
+[dependencies]
+lopdf = { workspace = true, optional = true }
+regex-lite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
